@@ -15,6 +15,27 @@ node --test tests/origin.mjs tests/export.mjs
 
 初次会从 `build-profile.example.json5` 创建不入库的本地配置，不覆盖已有配置。`--prepare` 只生成配置和内置前端，适合第一次用 IDE 打开；后续原生调试可以 `--skip-web` 重用已验证的本地资源。`--mode release` 仅用于检查非调试构建，不代表已具备商店发布资格。产物在 `entry/build/default/outputs/default/`。每次构建会校验 HAP 的 Web 字节、6 个入口和 ArkTS 字节码。未签名包无法安装。
 
+## 可选：DevEco CLI（Windows）
+
+CLI 复用已安装的 Studio。下面从本仓根目录执行，不要求全局安装；已有工具时可跳过前两行。`DEVECO_CLI_STUDIO_PATH` 指向 Studio 根目录，不是 SDK 子目录。
+
+```powershell
+New-Item -Type Directory -Force .runtime/deveco-cli | Out-Null
+npm.cmd install --prefix .runtime/deveco-cli --ignore-scripts --no-audit --no-fund --save-exact '@deveco/deveco-cli@1.3.12'
+$env:DEVECO_CLI_STUDIO_PATH='D:\Program Files\DevEco Studio'
+$cli='.\.runtime\deveco-cli\node_modules\.bin\devecocli.cmd'
+& $cli --version
+& $cli device list
+& $cli auth status
+```
+
+需要调试签名时，可用以下命令替代下节第 1 步。先准备好本地构建配置，确认只连接自己的目标设备；未登录时由本人在浏览器授权，确认使用自己的开发者团队。已有有效签名则不必重新生成。不要使用 `--force` 覆盖已有材料。
+
+```powershell
+& $cli auth login
+& $cli signature generate --type debug --product default
+```
+
 ## 调试与签名
 
 1. 连接开发者模式已授权的目标手机。在 DevEco Studio 打开本仓，File → Project Structure → Project → Signing Configs，登录本人账号并启用 Automatically generate signature，Apply / OK。不要提交本地配置、material、证书、Profile、密钥或口令。不要把调试包当成发行包。

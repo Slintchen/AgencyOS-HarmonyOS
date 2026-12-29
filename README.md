@@ -41,7 +41,8 @@ $cli='.\.runtime\deveco-cli\node_modules\.bin\devecocli.cmd'
 1. 连接开发者模式已授权的目标手机。在 DevEco Studio 打开本仓，File → Project Structure → Project → Signing Configs，登录本人账号并启用 Automatically generate signature，Apply / OK。不要提交本地配置、material、证书、Profile、密钥或口令。不要把调试包当成发行包。
 2. `python scripts/build.py --skip-web`，确认出现 `entry-default-signed.hap`。保持 debug 构建，运行至选服页。只有调试应用选中 USB 测试服才开启 ArkWeb 本机调试；不要使用真实账号做此项测试。日常使用两个预置 HTTPS 站点或可信自托管 HTTPS 根地址，不支持路径前缀、国际化域名、IPv6 字面量或忽略证书错误。仅记住 HTTPS 地址。切服会销毁页面，先保存编辑并在“我的”注销。
 3. 先按共享仓说明在本机启动新夹具。仅当 HDC 连接的是唯一目标且端口未占用时，建立 `hdc rport tcp:5378 tcp:5378`，点 USB 测试服。确认当前包进程 PID 与 ArkWeb 调试 socket，再执行 `hdc fport tcp:15379 localabstract:webview_devtools_remote_<PID>`。不要连接其他应用的调试端口。
-4. 页面停在回环登录页时 `python tests/device.py`。脚本只连接单一的隔离 ArkWeb 页，校验账号标记、双向消息、D100、刷新、手册、地图与注销。另需手动核对软键盘、返回手势、后台恢复与系统文件选择器。测试后切回选服，移除本次建立的 fport/rport，正常停止夹具。桌面脚本 `python tests/rehearse.py <HAP>` 可在没有签名时预演交互，不验证设备。
+4. 页面停在回环登录页时 `python tests/device.py`。脚本只连接单一的隔离 ArkWeb 页，校验账号标记、双向消息、D100、刷新、手册、地图与注销。另需核对软键盘、返回手势、后台恢复与系统文件选择器。软键盘需真实触控，不能以网页聚焦代替；测试保存时先断开 Playwright，其自动关闭对话框会干扰原生 `prompt` 回执。桌面脚本 `python tests/rehearse.py <HAP>` 可在没有签名时预演交互，不验证设备。
+5. 注销后切回选服。用 `hdc fport ls` 核对本次建立的映射；HDC 3.2.0f 的正反向映射都通过 `fport rm` 删除：`hdc fport rm tcp:15379 localabstract:webview_devtools_remote_<PID>` 和 `hdc fport rm tcp:5378 tcp:5378`。再次列出确认清理，正常停止夹具，确认临时库已删除。
 
 ## 边界
 

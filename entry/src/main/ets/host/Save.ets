@@ -14,13 +14,21 @@ interface SaveMessage {
   data?: string;
 }
 
-function reply(result: JsResult, ok: boolean): boolean {
+function reply(result: JsResult, status: string): boolean {
   try {
-    result.handlePromptConfirm(ok ? 'ok' : 'cancel');
+    result.handlePromptConfirm(status);
     return true;
   } catch {
     // The Web component may already be gone.
     return false;
+  }
+}
+
+function notify(context: common.UIAbilityContext, message: string): void {
+  try {
+    context.windowStage.getMainWindowSync().getUIContext().getPromptAction().showToast({ message });
+  } catch {
+    // The window can disappear after I/O. A toast must not change the save result.
   }
 }
 
@@ -64,13 +72,13 @@ export class Saver {
       const request = JSON.parse(message.substring(PREFIX.length)) as SaveMessage;
       if (request.op === 'abort') {
         this.dispose();
-        reply(result, true);
+        reply(result, 'ok');
         return true;
       }
       if (request.op === 'start' && !this.current) {
         this.current = new Transfer();
       } else if (request.op === 'start' || !this.current || this.current.pending) {
-        reply(result, false);
+        reply(result, 'error');
         return true;
       }
       const transfer = this.current;
@@ -78,7 +86,7 @@ export class Saver {
       this.process(context, request, transfer);
     } catch {
       this.dispose();
-      reply(result, false);
+      reply(result, 'error');
     }
     return true;
   }
@@ -93,27 +101,27 @@ export class Saver {
       // Let the outstanding I/O finish before closing its descriptor.
       const result = transfer.pending;
       transfer.pending = undefined;
-      reply(result, false);
+      reply(result, 'error');
     } else {
       transfer.discard();
     }
   }
 
   private async process(context: common.UIAbilityContext, request: SaveMessage, transfer: Transfer): Promise<void> {
-    let ok = false;
+    let status = 'error';
     try {
       if (request.op === 'start') {
-        ok = await this.start(context, request, transfer);
+        status = await this.start(context, request, transfer);
       } else if (request.op === 'chunk' && typeof request.data === 'string') {
-        ok = await this.writeChunk(request.data, transfer);
+        status = await this.writeChunk(request.data, transfer) ? 'ok' : 'error';
       } else if (request.op === 'end' && transfer.file && transfer.remaining === 0) {
         const file = transfer.file;
         transfer.file = undefined;
         await fileIo.close(file);
-        ok = true;
+        status = 'ok';
       }
     } catch {
-      ok = false;
+      status = 'error';
     }
     const result = transfer.pending;
     transfer.pending = undefined;
@@ -121,32 +129,46 @@ export class Saver {
       transfer.discard();
       return;
     }
-    if (!ok || request.op === 'end') {
+    if (status !== 'ok' || request.op === 'end') {
       this.current = undefined;
       transfer.discard();
     }
-    if (!reply(result, ok) && this.current === transfer) {
+    if (status === 'cancel') {
+      notify(context, '已取消保存');
+    } else if (request.op === 'end' && status === 'ok') {
+      notify(context, '文件已保存');
+    }
+    if (!reply(result, status) && this.current === transfer) {
       this.dispose();
     }
   }
 
-  private async start(context: common.UIAbilityContext, request: SaveMessage, transfer: Transfer): Promise<boolean> {
+  private async start(context: common.UIAbilityContext, request: SaveMessage, transfer: Transfer): Promise<string> {
     const size = request.size;
     const name = request.name;
-    if (typeof size !== 'number' || !Number.isInteger(size) || size < 0 || size > MAX_SIZE ||
-      typeof name !== 'string' || name.length > 255 || !name.trim() || /^\.{1,2}$/.test(name.trim()) ||
+    if (typeof size !== 'number' || !Number.isInteger(size) || size <= 0 || size > MAX_SIZE ||
+      typeof name !== 'string' || name.length > 240 || !name.trim() || /^\.{1,2}$/.test(name.trim()) ||
       /[\\/\x00-\x1f\x7f]/.test(name)) {
-      return false;
+      return 'error';
     }
     const options = new picker.DocumentSaveOptions();
     options.newFileNames = [name.trim().replace(/[:*?"<>|]/g, '_')];
-    const uris = await new picker.DocumentViewPicker(context).save(options);
-    if (this.current !== transfer || uris.length !== 1 || !uris[0]) {
-      return false;
+    let uris: string[];
+    try {
+      uris = await new picker.DocumentViewPicker(context).save(options);
+    } catch {
+      return 'picker-error';
     }
-    transfer.file = await fileIo.open(uris[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+    if (this.current !== transfer) return 'error';
+    if (!uris.length) return 'cancel';
+    if (uris.length !== 1 || !uris[0]) return 'open-error';
+    try {
+      transfer.file = await fileIo.open(uris[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+    } catch {
+      return 'open-error';
+    }
     transfer.remaining = size;
-    return true;
+    return 'ok';
   }
 
   private async writeChunk(data: string, transfer: Transfer): Promise<boolean> {

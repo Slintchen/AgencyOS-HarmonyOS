@@ -6,6 +6,11 @@ import { normalize, sameOrigin, external } from '../host/Origin';
 import { intercept } from '../host/Assets';
 import { chooseFiles } from '../host/Picker';
 import { Saver } from '../host/Save';
+import { pairOrigin } from '../host/CompanionLink';
+import { PreferencesPort } from '../host/PreferencesPort';
+import { NetworkMonitor } from '../host/NetworkMonitor';
+import { TableWindow } from '../host/TableWindow';
+import { feedback } from '../host/Haptics';
 
 const USB: string = 'http://127.0.0.1:5378';
 PersistentStorage.persistProp('server', '');
@@ -15,6 +20,12 @@ PersistentStorage.persistProp('server', '');
 struct Index {
   @StorageLink('server') saved: string = '';
   @StorageProp('active') @Watch('activity') active: boolean = true;
+  @StorageLink('pairLink') @Watch('deliverPair') pairLink: string = '';
+  @State private textZoom: number = 100;
+  private port: PreferencesPort = new PreferencesPort();
+  private network: NetworkMonitor = new NetworkMonitor();
+  private table?: TableWindow;
+  private ready: boolean = false;
   @State private origin: string = '';
   @State private last: string = '';
   @State private failed: boolean = false;
@@ -42,17 +53,75 @@ struct Index {
   }
 
   private activity(): void {
+    this.table?.foreground(this.active);
     if (!this.attached || !this.origin) return;
     try {
       if (this.active) {
         this.controller.onActive();
         this.controller.runJavaScript("window.dispatchEvent(new Event('agency:resume'))").catch(() => {});
+        this.deliverPair();
       } else {
         this.controller.onInactive();
       }
     } catch {
       // A late lifecycle event can race a renderer exit or a server change.
     }
+  }
+
+  private notice(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message });
+    } catch {
+      // The window may have closed while ArkWeb was handling the request.
+    }
+  }
+
+  private async deliverPair(): Promise<void> {
+    if (!this.pairLink || !this.ready || !this.active || !this.origin) return;
+    const link = this.pairLink;
+    this.pairLink = '';
+    const target = pairOrigin(link, this.debug);
+    if (!target || target !== this.origin) {
+      this.notice(target ? '请先切换到与电脑相同的服务器，再重新扫码' : '副屏码无效或已过期，请重新扫码');
+      return;
+    }
+    const page = this.controller;
+    try {
+      const accepted = await page.runJavaScript('(()=>{if(window!==window.top||location.origin!==' +
+        JSON.stringify(target) + "||document.readyState!=='complete'||!document.documentElement.classList.contains('agency-harmony')" +
+        "||!document.getElementById('root'))return false;window.__agencyPairLink=" + JSON.stringify(link) +
+        ";window.dispatchEvent(new Event('agency:pair-link'));return true})()");
+      if (accepted === 'true') return;
+    } catch {
+      // A navigation can replace the document after onPageEnd.
+    }
+    if (page === this.controller && this.origin) {
+      this.notice('页面已更换，请重新扫码或在首页粘贴副屏码');
+    }
+  }
+
+  private preference(value: string): void {
+    if (value === 'font:100' || value === 'font:110' || value === 'font:120') {
+      this.textZoom = Number(value.substring(5));
+    } else if (value === 'success' || value === 'failure') {
+      if (this.active) feedback(value === 'success');
+    } else {
+      this.table?.command(value);
+    }
+  }
+
+  private resetDocument(): void {
+    this.ready = false;
+    this.port.close();
+    this.table?.command('release');
+    this.table?.command('system');
+  }
+
+  private pageLoaded(url: string): void {
+    if (!this.attached || !sameOrigin(this.origin, url)) return;
+    this.ready = true;
+    this.port.attach(this.controller, this.origin, (value: string) => this.preference(value));
+    this.deliverPair();
   }
 
   private connect(raw: string): void {
@@ -63,11 +132,27 @@ struct Index {
     this.failed = false;
     this.progress = 0;
     this.controller = new webview.WebviewController();
+    this.table = new TableWindow(this.ability());
+    this.table.foreground(this.active);
+    this.network.start(() => {
+      if (!this.ready || !this.active || !this.origin) return;
+      try {
+        this.controller.runJavaScript("window.dispatchEvent(new Event('agency:network-restored'))").catch(() => {});
+      } catch {
+        // Ignore a late network event during a page transition.
+      }
+    });
     if (this.debug) webview.WebviewController.setWebDebuggingAccess(address === USB);
     this.origin = address;
   }
 
   private disposePage(): void {
+    this.resetDocument();
+    this.network.close();
+    this.table?.close();
+    this.table = undefined;
+    this.textZoom = 100;
+    this.pairLink = '';
     if (this.debug && this.origin === USB) webview.WebviewController.setWebDebuggingAccess(false);
     this.saver.dispose();
     this.attached = false;
@@ -105,7 +190,7 @@ struct Index {
         primaryButton: { value: '取消', action: () => {} },
         secondaryButton: { value: '打开', action: () => {
           this.ability().openLink(url).catch(() => {
-            this.getUIContext().getPromptAction().showToast({ message: '无法打开此链接' });
+            this.notice('无法打开此链接');
           });
         } }
       });
@@ -175,7 +260,10 @@ struct Index {
           .width('100%').height('100%')
           .javaScriptAccess(true).domStorageAccess(true).fileAccess(false).mixedMode(MixedMode.None)
           .keyboardAvoidMode(WebKeyboardAvoidMode.RETURN_TO_UICONTEXT)
+          .textZoomRatio(this.textZoom)
           .onControllerAttached(() => { this.attached = true; })
+          .onPageBegin(() => this.resetDocument())
+          .onPageEnd((event) => this.pageLoaded(event.url))
           .onOverrideUrlLoading((request) => this.navigate(request))
           // SDK 26 documents null as network pass-through but omits it from the callback type.
           .onInterceptRequest((event) => intercept(this.origin, event.request) as WebResourceResponse)

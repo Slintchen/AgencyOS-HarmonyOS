@@ -10,6 +10,14 @@ from pathlib import Path
 
 WEB = Path(__file__).resolve().parents[1] / '.runtime' / 'assets' / 'web'
 PREFIX = 'resources/rawfile/web/'
+VERSION = '0.4.0'
+VERSION_CODE = 400
+# Look in shipped JavaScript, not CSS, source maps or chunk filenames.
+COMPANION_MARKERS = {
+    'agencyos://companion/v1#', 'companion-receive', 'companion-shell',
+    'companion-sheet', 'companion-dice', 'companion-map', 'companion-clues',
+    'companion-combat', 'keeper-screen',
+}
 ENTRIES = {
     'index.html', 'character-artist.html', 'character-lab.html',
     'plans/character-lab.html', 'studio-lab.html', 'tactical-map.html',
@@ -29,21 +37,41 @@ class RootClass(HTMLParser):
             self.classes = (dict(attrs).get('class') or '').split()
 
 
+def handles_pairing(skill):
+    if not isinstance(skill, dict):
+        return False
+    actions = skill.get('actions')
+    uris = skill.get('uris')
+    return (isinstance(actions, list) and 'ohos.want.action.viewData' in actions
+            and isinstance(uris, list) and any(
+                isinstance(uri, dict) and uri.get('scheme') == 'agencyos'
+                and uri.get('host') == 'companion' and uri.get('path') in ('v1', '/v1')
+                for uri in uris))
+
+
 def check_module(data):
     if not data:
         raise ValueError('empty module.json')
-    try:
-        text = data.decode('utf-8-sig')
-        binary = '\x00' in text
-    except UnicodeDecodeError:
-        binary = True
-    if binary:
-        print('SKIP: binary module.json; module metadata not verified')
-        return
-    manifest = json.loads(text)
+    manifest = json.loads(data.decode('utf-8-sig'))
     module = manifest.get('module') if isinstance(manifest, dict) else None
     if not isinstance(module, dict) or module.get('name') != 'entry' or module.get('type') != 'entry':
         raise ValueError('module.json: expected module.name and module.type to be entry')
+    app = manifest.get('app')
+    if not isinstance(app, dict) or app.get('bundleName') != 'ink.agencyos.harmony':
+        raise ValueError('module.json: expected app.bundleName ink.agencyos.harmony')
+    if app.get('versionName') != VERSION or app.get('versionCode') != VERSION_CODE:
+        raise ValueError(f'module.json: expected {VERSION} ({VERSION_CODE}), '
+                         f'got {app.get("versionName")} ({app.get("versionCode")})')
+    abilities = module.get('abilities')
+    if isinstance(abilities, list):
+        for ability in abilities:
+            if not isinstance(ability, dict) or ability.get('name') != 'EntryAbility':
+                continue
+            skills = ability.get('skills')
+            if (ability.get('exported') is True and isinstance(skills, list)
+                    and any(handles_pairing(skill) for skill in skills)):
+                return
+    raise ValueError('module.json: missing exported EntryAbility for agencyos://companion/v1')
 
 
 def check(hap, web=WEB):
@@ -89,10 +117,17 @@ def check(hap, web=WEB):
             extra = sorted(packed - local.keys())
             raise ValueError(f'Web tree differs: missing ({len(missing)}) {missing[:5]}, '
                              f'extra ({len(extra)}) {extra[:5]}')
+        missing_markers = COMPANION_MARKERS.copy()
         for name, path in local.items():
-            if archive.read(PREFIX + name) != path.read_bytes():
+            data = archive.read(PREFIX + name)
+            if data != path.read_bytes():
                 raise ValueError(f'Web bytes differ: {name}')
-        print(f'OK: HAP ZIP/CRC, ArkTS, {len(ENTRIES)} Harmony HTML entries, '
+            if name.endswith(('.js', '.mjs')):
+                missing_markers = {m for m in missing_markers if m.encode('ascii') not in data}
+        if missing_markers:
+            raise ValueError(f'missing companion JavaScript markers: {sorted(missing_markers)}')
+        print(f'OK: HAP {VERSION} ({VERSION_CODE}), pairing URI, companion markers, '
+              f'ZIP/CRC, ArkTS, {len(ENTRIES)} Harmony HTML entries, '
               f'{len(packed)} byte-identical Web files, no sensitive file suffixes')
 
 
